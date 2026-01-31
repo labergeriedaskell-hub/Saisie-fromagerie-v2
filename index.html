@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Outil Fromagerie</title>
+<link rel="manifest" href="manifest.json">
+<style>
+body{font-family:Arial,sans-serif;margin:0;padding:0;background:#f5f5f5;}
+header{padding:15px;background:#4CAF50;color:white;text-align:center;font-size:1.5em;}
+.container{padding:15px;}
+label{display:block;margin-top:10px;font-weight:bold;}
+input,select{width:100%;padding:8px;margin-top:5px;border-radius:5px;border:1px solid #ccc;}
+button{margin-top:10px;padding:10px 20px;border-radius:5px;border:none;background:#4CAF50;color:white;font-weight:bold;cursor:pointer;}
+button:hover{background:#45a049;}
+.tabs{margin-top:20px;display:flex;overflow-x:auto;border-bottom:2px solid #ccc;}
+.tab{padding:10px 15px;background:#ddd;margin-right:5px;cursor:pointer;border-radius:5px 5px 0 0;flex-shrink:0;}
+.tab.active{background:#4CAF50;color:white;}
+.tabContent{border:1px solid #ccc;padding:15px;border-radius:0 5px 5px 5px;background:white;display:none;}
+</style>
+</head>
+<body>
+<header>Outil de saisie - Fromagerie</header>
+<div class="container">
+<div id="tabs" class="tabs"></div>
+<div id="tabContents"></div>
+<button onclick="addNewFabrication()">Nouvelle Fabrication</button>
+<p id="message" class="success"></p>
+<hr>
+</div>
+
+<script>
+// ==========================
+// VARIABLES GLOBALES
+// ==========================
+const SHEET_URL = "https://script.google.com/macros/s/AKfycbxuUj2FLOh7EXIBGbHvfLAbpcVQTnf2o7deAUWawfO62JekmADdLRzB7HWi0apvW4wT/exec";
+let tabCounter = 0, lotCounter = 1;
+let savedLots = {};
+let pendingRecords = [];
+
+// ==========================
+// SERVICE WORKER (HORS-LIGNE)
+// ==========================
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js')
+    .then(reg => console.log('SW enregistré', reg))
+    .catch(err => console.log('Erreur SW', err));
+}
+
+// ==========================
+// FONCTIONS PRINCIPALES
+// ==========================
+
+// Ajouter une nouvelle fabrication
+function addNewFabrication() {
+    tabCounter++;
+    const tabId = "tab" + tabCounter;
+    const lot = "LOT-" + String(lotCounter).padStart(4, "0");
+    lotCounter++;
+
+    // Onglet
+    const tabBtn = document.createElement("div");
+    tabBtn.className = "tab active";
+    tabBtn.id = "tabBtn" + tabCounter;
+    tabBtn.textContent = lot;
+    tabBtn.dataset.lot = lot;
+    tabBtn.onclick = () => switchTab(tabId);
+
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.getElementById("tabs").appendChild(tabBtn);
+
+    // Contenu
+    const content = document.createElement("div");
+    content.className = "tabContent";
+    content.id = tabId;
+
+    content.innerHTML = `
+<form>
+<label>Lot<input type="text" class="lot" value="${lot}" readonly /></label>
+<label>Date<input type="date" class="date" required /></label>
+<label>Volume (L)<input type="number" class="volume" step="0.01" required /></label>
+<label>Fabrication<select class="fabrication" onchange="showFields('${tabId}'); updateTabName('${tabId}')">
+<option value="">-- Choisir --</option>
+<option value="fromage">Fromage</option>
+<option value="yaourt">Yaourt</option>
+</select></label>
+
+<div class="fromage" style="display:none;">
+<label>Type de fromage<select class="typeFromage" onchange="showExtra('${tabId}'); updateTabName('${tabId}')">
+<option value="lactique">Lactique</option>
+<option value="fromage blanc">Fromage blanc</option>
+<option value="Saint Jean">Saint Jean</option>
+<option value="Askellois">Askellois</option>
+<option value="Tome">Tome</option>
+<option value="Tommette">Tommette</option>
+<option value="Feta">Feta</option>
+<option value="Yaourt">Yaourt</option>
+</select></label>
+
+<div id="fermentsAcid${tabId}"><label>Ferment d’acidification 1<input type="text" class="fermentAcid"></label></div>
+<button type="button" onclick="addFerment('${tabId}','acid')">+ Ferment d’acidification</button>
+<div id="fermentsAff${tabId}"><label>Ferment d’affinage 1<input type="text" class="fermentAff"></label></div>
+<button type="button" onclick="addFerment('${tabId}','aff')">+ Ferment d’affinage</button>
+
+<label>Ensemencement<input type="time" class="hEnsemencement" onchange="calcTemps('${tabId}')"></label>
+<label>pH initial<input type="number" class="phInitial" step="0.01"></label>
+<label>Température initiale (°C)<input type="number" class="tempInitiale" step="0.1"></label>
+<label>Temps de maturation (calculé)<input type="text" class="tempsMaturation" readonly></label>
+<label>pH à l'emprésurage<input type="number" class="phEmpresurage"></label>
+<label>Heure emprésurage<input type="time" class="hEmpresurage" onchange="calcTemps('${tabId}')"></label>
+
+<div class="extraFields" style="display:none;">
+<label>Temps de prise<input type="text" class="tempsPrise"></label>
+<label>Temps de durcissement<input type="text" class="tempsDurcissement"></label>
+<label>Temps de décaillage<input type="text" class="tempsDecaillage"></label>
+<label>Brassage<input type="text" class="brassage"></label>
+<label>Température de brassage<input type="number" class="tempBrassage"></label>
+</div>
+
+<label>pH moulage<input type="number" class="phMoulage"></label>
+<label>Heure moulage<input type="time" class="hMoulage"></label>
+<label>pH démoulage<input type="number" class="phDemoulage"></label>
+<label>Nombre de pièces<input type="number" class="nbPieces"></label>
+</div>
+
+<div class="yaourt" style="display:none;">
+<label>Heure début d'étuve<input type="time" class="hDebutEtuv" onchange="calcTempsEtuve('${tabId}')"></label>
+<label>Heure fin d'étuve<input type="time" class="hFinEtuv" onchange="calcTempsEtuve('${tabId}')"></label>
+<label>Temps d'étuve (calculé)<input type="text" class="tempsEtuve" readonly></label>
+<label>Nombre de yaourts<input type="number" class="nbYaourts"></label>
+</div>
+
+<button type="button" onclick="sendToSheet('${tabId}')">Enregistrer</button>
+<button type="button" onclick="tryClose('${tabId}')">Fermer</button>
+</form>
+`;
+
+document.getElementById("tabContents").appendChild(content);
+switchTab(tabId);
+}
+
+// ==========================
+// FONCTIONS ONGLETS & AFFICHAGE
+// ==========================
+function switchTab(tabId) {
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".tabContent").forEach(c => c.style.display="none");
+    document.getElementById("tabBtn"+tabId.replace("tab",""))?.classList.add("active");
+    document.getElementById(tabId).style.display="block";
+}
+
+// Affichage conditionnel Yaourt / Fromage
+function showFields(tabId) {
+    const content = document.getElementById(tabId);
+    const fab = content.querySelector(".fabrication").value;
+
+    if(fab === "fromage") {
+        content.querySelector(".fromage").style.display="block";
+        content.querySelector(".yaourt").style.display="none";
+    } else if(fab === "yaourt") {
+        content.querySelector(".fromage").style.display="none";
+        content.querySelector(".yaourt").style.display="block";
+        content.querySelector(".typeFromage").value = "Yaourt";
+    } else {
+        content.querySelector(".fromage").style.display="none";
+        content.querySelector(".yaourt").style.display="none";
+    }
+}
+
+function updateTabName(tabId){
+    const tab = document.getElementById("tabBtn"+tabId.replace("tab",""));
+    const content = document.getElementById(tabId);
+    const fab = content.querySelector(".fabrication").value;
+    if(fab==="yaourt") tab.textContent="Yaourt";
+    else if(fab==="fromage"){
+        const type = content.querySelector(".typeFromage").value;
+        if(type) tab.textContent=type;
+    }
+}
+
+function showExtra(tabId){
+    const content = document.getElementById(tabId);
+    const type = content.querySelector(".typeFromage").value;
+    content.querySelector(".extraFields").style.display = ["Saint Jean","Feta","Tome","Askellois","Tommette"].includes(type)?"block":"none";
+    updateTabName(tabId);
+}
+
+// ==========================
+// FERMENTS
+// ==========================
+function addFerment(tabId,type){
+    const containerId = type==="acid"?"fermentsAcid"+tabId:"fermentsAff"+tabId;
+    const container = document.getElementById(containerId);
+    const count = container.querySelectorAll('input').length+1;
+    const input = document.createElement('input');
+    input.type="text";
+    input.className=type==="acid"?"fermentAcid":"fermentAff";
+    input.placeholder = type==="acid"?"Ferment d’acidification "+count:"Ferment d’affinage "+count;
+    const label = document.createElement('label');
+    label.textContent = type==="acid"?"Ferment d’acidification "+count:"Ferment d’affinage "+count;
+    label.appendChild(input);
+    container.appendChild(label);
+}
+
+// ==========================
+// CALCULS TEMPS
+// ==========================
+function timeDiff(s,e){
+    if(!s||!e) return "";
+    const [sh,sm]=s.split(":").map(Number);
+    const [eh,em]=e.split(":").map(Number);
+    let sm1=sh*60+sm, sm2=eh*60+em;
+    if(sm2<sm1) sm2+=1440;
+    const d = sm2-sm1;
+    return Math.floor(d/60)+"h "+(d%60)+"min";
+}
+
+function calcTemps(tabId){
+    const content = document.getElementById(tabId);
+    content.querySelector(".tempsMaturation").value = timeDiff(
+        content.querySelector(".hEnsemencement").value,
+        content.querySelector(".hEmpresurage").value
+    );
+}
+
+function calcTempsEtuve(tabId){
+    const content = document.getElementById(tabId);
+    content.querySelector(".tempsEtuve").value = timeDiff(
+        content.querySelector(".hDebutEtuv").value,
+        content.querySelector(".hFinEtuv").value
+    );
+}
+
+// ==========================
+// ENREGISTREMENT GOOGLE SHEETS
+// ==========================
+function sendToSheet(tabId){
+    const content=document.getElementById(tabId);
+    const obj={};
+    content.querySelectorAll("input:not(.fermentAcid):not(.fermentAff),select").forEach(i=>{
+        if(i.className)obj[i.className.replace(/ /g,"_")] = i.value;
+    });
+    obj['ferments_acidification'] = Array.from(content.querySelectorAll(".fermentAcid")).map(i=>i.value).filter(v=>v).join(", ");
+    obj['ferments_affinage'] = Array.from(content.querySelectorAll(".fermentAff")).map(i=>i.value).filter(v=>v).join(", ");
+
+    fetch(SHEET_URL, {method:"POST", body: JSON.stringify(obj)})
+    .then(r=>r.json())
+    .then(res=>{
+        if(res.status==="success"){
+            savedLots[tabId]=true;
+            document.getElementById("message").textContent="✔️ Enregistré en ligne";
+        } else { pendingRecords.push(obj); alert("Erreur API, enregistrement mis en file d’attente."); }
+    })
+    .catch(err=>{
+        pendingRecords.push(obj);
+        alert("Hors-ligne : enregistrement mis en file d’attente");
+    });
+}
+
+window.addEventListener('online', ()=>{
+    pendingRecords.forEach(obj=>{
+        fetch(SHEET_URL,{method:"POST",body: JSON.stringify(obj)})
+        .then(r=>r.json())
+        .then(res=>console.log("Synchronisé", obj.lot))
+        .catch(err=>console.log("Erreur sync", err));
+    });
+    pendingRecords=[];
+});
+
+// ==========================
+// FERMETURE ONGLET
+// ==========================
+function tryClose(tabId){
+    if(!savedLots[tabId]){
+        alert("❌ Vous devez enregistrer avant de fermer !");
+        return;
+    }
+    document.getElementById("tabBtn"+tabId.replace("tab",""))?.remove();
+    document.getElementById(tabId).remove();
+}
+</script>
+
+</body>
+</html>
